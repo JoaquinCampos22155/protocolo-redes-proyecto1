@@ -1,0 +1,7 @@
+
+# Virtual env
+.venv/
+
+# Secrets & logs
+.env
+logs/
