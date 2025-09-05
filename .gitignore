@@ -1,7 +1,3 @@
-#host
-/mcp-chatbot-host/.venv/
-/mcp-chatbot-host/logs/
-/mcp-chatbot-host/.env
-
-#mcp-local 
-/setlist-architect-mcp/.venv/
+#setlist
+*/.venv/
+*/venv/
