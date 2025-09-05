@@ -6,4 +6,6 @@ soundfile==0.12.1
 pandas==2.2.2
 mutagen==1.47.0
 audioread==3.0.1
+setuptools>=68.0
+wheel>=0.41
 pytest
