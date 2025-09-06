@@ -1,210 +1,170 @@
-# protocolo-redes-proyecto1
+# setlist-architect-mcp
 
-# Setlist Architect (MCP) – README
+Servidor **MCP** local (por **STDIO**) para gestionar canciones y playlists con:
+- **Búsqueda web** (iTunes Search API) y **scraping de BPM/clave** (SongBPM / Tunebat / Musicstax).
+- **Extracción de features de audio** (librosa): `bpm`, `key`, `mode`, `energy`, `brightness`.
+- **Heurística rica** para clasificar automáticamente cada canción en playlists.
+- **Exportación a XLSX** (canción, bpm).
+- **Estado 100% en memoria** por **workspace** con TTL (sin base de datos).
 
-Servidor **MCP** local que analiza audio (MP3/WAV/otros) para extraer **BPM**, **clave** y **energía**, y sugiere un **orden** de reproducción suave (*rampa* / *ola*). Expone tres tools MCP: `batch_analyze`, `suggest_setlist`, `export_setlist`.
-
-> **Privacidad:** todo el procesamiento es **local**; no se suben audios. El host MCP (Claude Desktop u otro) solo ve metadatos (BPM, key, energía, título/autor si existen).
-
----
-
-## 1) Requisitos
-
-* Python **3.10+**
-* **FFmpeg** recomendado (para soporte MP3 con `audioread`).
-
-  * macOS: `brew install ffmpeg`
-  * Ubuntu/Debian: `sudo apt-get install ffmpeg`
-  * Windows: descarga binarios y añade la carpeta donde está `ffmpeg.exe` al `PATH`.
+> **Requiere conexión a Internet** para su mejor funcionamiento  
+> (búsqueda/preview y scrapers). Sin red, funciona en modo **sintético** para no romper el flujo.
 
 ---
 
-## 2) Instalación con `venv`
+## Estructura
+server.py     # Servidor MCP (JSON-RPC 2.0 via STDIO)
+tools.py      # Tools MCP: add_song, list_playlists, get_playlist, export_playlist, clear_library
+state.py      # Estado en memoria (workspaces con TTL; helpers opcionales)
+heuristics.py # Catálogo de playlists + reglas de clasificación
+scraper.py    # Proveedor web (iTunes) + scrapers de BPM/clave + descarga de preview
+features.py   # Extracción de features de audio con librosa
+
+---
+
+## Requisitos
+
+- **Python 3.9+** (recomendado 3.10+)
+- Paquetes Python (ver `requirements.txt`)
+- **FFmpeg** en el sistema (para reproducir/decodificar `.m4a`):
+  - macOS: `brew install ffmpeg`
+  - Ubuntu/Debian: `sudo apt-get update && sudo apt-get install -y ffmpeg libsndfile1`
+  - Windows (PowerShell admin): `winget install Gyan.FFmpeg`  
+    (alternativas: Chocolatey `choco install ffmpeg`, Scoop `scoop install ffmpeg`)
+
+> Si te falla la carga de audio, asegúrate de tener **FFmpeg** y, en Linux, **libsndfile** (`libsndfile1`).
+
+---
+
+## Instalación (venv recomendado)
 
 ```bash
-# Clonar el repo
-git clone <tu_repo>/setlist-architect.git
-cd setlist-architect
+# 1) Crear entorno virtual
+py -3.12 venv .venv
+# 2) Activar
+#   - Windows PowerShell:
+venv\Scripts\Activate.ps1
 
-# Crear y activar venv
-python -m venv venv
-# Windows
-venv\Scripts\activate
-# macOS/Linux
-# source venv/bin/activate
+# 3) Actualizar pip y wheel
+python -m pip install -U pip wheel setuptools
 
-# Instalar dependencias (elige A o B)
-# A) Requisitos "flexibles" (recomendado primero)
+# 4) Instalar dependencias
 pip install -r requirements.txt
+Ejecutar el servidor MCP
+bashpython server.py
+El servidor:
 
-# B) Requisitos "estrictos" (si necesitas reproducibilidad)
-# pip install -r requirements.lock.txt
-```
+lee JSON-RPC 2.0 por STDIO,
+soporte de entrada por línea única o con cabeceras Content-Length (estilo LSP/MCP),
+no abre sockets ni puertos — el host (tu chatbot) lo lanza como proceso hijo.
 
-> **Logging:** configura el nivel con `SETLIST_LOG_LEVEL` (p. ej. `DEBUG`, `INFO`).
->
-> macOS/Linux: `SETLIST_LOG_LEVEL=DEBUG python -m setlist_architect.server`
->
-> Windows (PowerShell): `$env:SETLIST_LOG_LEVEL='DEBUG'; python -m setlist_architect.server`
+Probar rápido (JSON por línea)
+En una terminal con el servidor activo, envía:
+json{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+Respuesta esperada (resumen):
+json{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"add_song",...}, ...]}}
+Llamar a una tool:
+json{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_playlists","arguments":{"workspace":"demo"}}}
+Añadir una canción:
+json{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+  "name":"add_song",
+  "arguments":{"title":"One More Time","artists":"Daft Punk","workspace":"demo"}
+}}
+Si hay ambigüedad, el server responde:
+json{"status":"needs_confirmation","candidates":[...],"message":"..."}
+Repite add_song con candidate_index o candidate_id:
+json{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+  "name":"add_song",
+  "arguments":{"title":"One More Time","artists":"Daft Punk","workspace":"demo","candidate_index":0}
+}}
+Exportar una playlist:
+json{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+  "name":"export_playlist",
+  "arguments":{"name":"Workout","workspace":"demo"}
+}}
+Respuesta:
+json{"uri":"file:///C:/.../playlist_workout_xxxxx.xlsx","rows":N}
+Limpiar librería (conserva nombres de playlists):
+json{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
+  "name":"clear_library","arguments":{"workspace":"demo"}
+}}
+Integración como MCP server en tu chatbot/host
 
----
+Método de descubrimiento: tools/list
+Invocación: tools/call con { "name": "<tool>", "arguments": { ... } }
 
-## 3) Ejecutar el servidor MCP (STDIO)
+Tools expuestas y esquemas de entrada:
+add_song
+json{"title": string REQUIRED, "artists": string?, "workspace": string?, "candidate_index": int?, "candidate_id": string?}
+list_playlists
+json{"workspace": string?}
+get_playlist
+json{"name": string REQUIRED, "workspace": string?}
+export_playlist
+json{"name": string REQUIRED, "workspace": string?}
+clear_library
+json{"workspace": string?}
+Respuestas típicas
+add_song:
+OK:
+json{"status":"ok","chosen":{...,"playlist":"..."}}
+Confirmación:
+json{"status":"needs_confirmation","candidates":[...],"message":"..."}
+Heurística de playlists
+heuristics.py define:
 
-```bash
-# con el venv activado
-python -m setlist_architect.server
-```
+el catálogo de playlists iniciales (ej.: House / Club, Rave 130–140, Lo-Fi / Study, Workout, Chill, Urban 85–100, Misc…),
+reglas deterministas (ordenadas por prioridad) que asignan cada canción según bpm, energy, brightness, mode.
 
-Queda a la escucha por **STDIO** y será lanzado por un **host MCP**.
+Puedes editar o añadir reglas nuevas sin tocar el resto del servidor.
+Estado en memoria y workspaces
 
----
+El servidor no usa base de datos.
+Cada workspace mantiene su library y playlists.
+TTL de inactividad (por defecto 1 hora); la purga ocurre on-demand al acceder.
+clear_library vacía canciones y asociaciones pero conserva los nombres de playlists.
 
-## 4) Conectar con un LLM (Claude Desktop como host MCP)
+Cómo se calculan los features
+Scraper: normaliza title/artist, intenta duration_sec (iTunes), y puede raspar BPM/Key (SongBPM/Tunebat/Musicstax).
+features.py (librosa):
 
-1. Abre **Settings → MCP Servers → Add custom server**.
-2. Configura:
+bpm: librosa.beat.tempo (plegado a 50–220 aprox. para evitar dobles/medias)
+key/mode: cromas + perfiles Krumhansl (aproximado)
+energy: RMS normalizado (0–1, robusto con percentil 95)
+brightness: centroide espectral / Nyquist (0–1)
 
-   * **Command:** `python`
-   * **Args:** `["-m", "setlist_architect.server"]`
-   * **Working directory:** ruta del repo (opcional)
-   * **Env (opcional):**
+Si no hay preview o falla la decodificación, el módulo devuelve valores seguros (None/unknown) y la heurística sigue funcionando.
+Consejos de uso y buenas prácticas
 
-     * macOS/Linux: activa el venv antes de abrir Claude o ajusta `PATH`.
-     * Windows: puedes apuntar Command al ejecutable del venv: `C:\\ruta\\al\\repo\\venv\\Scripts\\python.exe`.
-3. Guarda y abre un chat con Claude. Prueba:
+Internet: recomendado; sin red, search_and_pick devuelve candidato synthetic (sin preview).
+FFmpeg: asegúrate que ffmpeg esté en PATH para .m4a.
+Límites (configurables en state.py):
 
-   * *Run `batch_analyze` on `C:\\Music\\House`.*
-   * *Run `suggest_setlist` with `curve='rampa'` and `max_gap_bpm=6`.*
-   * *Run `export_setlist` to `C:\\tmp\\setlist.csv`.*
+MAX_WORKSPACES, MAX_SONGS_PER_WS, MAX_PLAYLISTS_PER_WS
 
-> **¿Quién arma el JSON?** El **host MCP** construye las llamadas **JSON‑RPC**. El LLM decide qué tool y argumentos usar; tu servidor ejecuta y responde con JSON.
 
----
+Logs: este server no loguea por sí mismo; se recomienda log de solicitudes/respuestas en el host (tu chatbot) para auditoría del proyecto.
 
-## 5) Tools (especificación)
+Troubleshooting
 
-### `batch_analyze(folder)`
+openpyxl no instalado → pip install openpyxl
+librosa/soundfile falla:
 
-**Input schema**
+Linux: sudo apt-get install libsndfile1
+Verifica pip show librosa soundfile audioread
 
-```json
-{ "type": "object", "properties": {"folder": {"type": "string"}}, "required": ["folder"] }
-```
 
-**Output** (ejemplo)
+No se puede leer .m4a:
 
-```json
-{ "tracks": [{"path": ".../file.mp3", "title": "X", "artist": "Y", "duration": 210.3, "bpm": 124.0, "key": "Am", "energy": 0.63}], "count": 1 }
-```
+Instala FFmpeg (ver arriba) y reinicia tu terminal.
 
-### `suggest_setlist(curve, max_gap_bpm=6)`
 
-**Input schema**
+SSL/Red (timeouts) al scrapear:
 
-```json
-{ "type": "object", "properties": {"curve": {"type": "string", "enum": ["rampa", "ola"]}, "max_gap_bpm": {"type": "integer", "default": 6}}, "required": ["curve"] }
-```
+Prueba de nuevo; las fuentes open-web pueden rate-limitar.
+La tool te devolverá needs_confirmation o candidato synthetic.
 
-**Output** (ejemplo)
 
-```json
-{ "order": [{"path": "...", "bpm": 124, "key": "Am", "energy": 0.63, "title": "..."}], "notes": "Tracks: N | BPM Δ avg=...", "count": N }
-```
+BPM detectado "doble/mitad":
 
-### `export_setlist(csv_path)`
-
-**Input schema**
-
-```json
-{ "type": "object", "properties": {"csv_path": {"type": "string"}}, "required": ["csv_path"] }
-```
-
-**Output** (ejemplo)
-
-```json
-{ "csv_path": ".../setlist.csv", "rows": 23 }
-```
-
----
-
-## 6) Uso típico
-
-1. Analizar carpeta: `batch_analyze("/ruta/a/musica")`
-2. Sugerir orden: `suggest_setlist("rampa", 6)` o `suggest_setlist("ola", 6)`
-3. Exportar CSV: `export_setlist("/ruta/salida/setlist.csv")`
-
----
-
-## 7) Estructura del proyecto
-
-```
-setlist-architect/
-├─ venv/
-├─ requirements.txt            # requisitos "flexibles"
-├─ requirements.lock.txt       # (opcional) requisitos "estrictos"
-├─ README.md
-├─ setlist_architect/
-│  ├─ __init__.py
-│  ├─ server.py                # servidor MCP (STDIO)
-│  ├─ audio_features.py        # BPM, key, energía
-│  ├─ setlist_logic.py         # rampa/ola, greedy + 2-opt
-│  └─ io_utils.py              # export CSV
-└─ examples/
-   ├─ demo_folder/
-   └─ example_calls.md
-```
-
----
-
-## 8) Solución de problemas (FAQ)
-
-* **No detecta MP3 / error `audioread`** → instala **FFmpeg** y revisa el `PATH`.
-* **Numpy/Numba en Windows** → usa Python 3.10–3.11 y `pip` actualizado; si ves errores de compilación, instala *Microsoft C++ Build Tools*.
-* **`PermissionError` al exportar CSV** → verifica permisos; el servidor crea carpetas padre si no existen.
-* **Resultados de clave aproximados** → método heurístico; guía para compatibilidad, no identificación musicológica exacta.
-
----
-
-## 9) Licencias y uso de audio
-
-* Puedes analizar **tu música local** con derechos reservados si no la distribuyes ni comunicas públicamente. Solo se generan metadatos.
-* Para ejemplos públicos, usa pistas **royalty‑free** o con permiso.
-
----
-
-## 10) Roadmap corto
-
-* Persistencia en `parquet` para reusar análisis.
-* Pesos de costo configurables por tool.
-* Opción de compatibilidad tonal estilo *Camelot wheel*.
-
----
-
-# requirements.txt (flexible)
-
-```
-mcp>=1.0.0
-librosa>=0.10
-soundfile
-numpy
-scipy
-pandas
-mutagen
-audioread
-```
-
-# requirements.lock.txt (opcional, más estricto)
-
-> Úsalo solo si necesitas reproducibilidad exacta y tu plataforma soporta estos binarios.
-
-```
-mcp==1.0.0
-librosa==0.10.1
-numpy==1.26.4
-scipy==1.11.4
-soundfile==0.12.1
-pandas==2.2.2
-mutagen==1.47.0
-audioread==3.0.1
-```
+La extracción pliega a 50–220. La heurística también usa energy/brightness para compensar.
